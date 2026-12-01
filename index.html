@@ -17,7 +17,10 @@
 <style>
 @font-face{font-family:Inter;font-weight:400;font-display:swap;src:url(fonts/inter-latin-400-normal.woff2) format('woff2')}
 .pwm{display:flex;gap:4px;margin:8px 0 0}.pwm i{flex:1;height:5px;border-radius:3px;background:var(--line)}
-.pwm.l0 i:nth-child(-n+1){background:var(--bad)}.pwm.l1 i:nth-child(-n+2){background:var(--accent)}.pwm.l2 i:nth-child(-n+3),.pwm.l3 i{background:var(--ok)}
+.pwm.l0 i:nth-child(-n+1){background:var(--bad)}
+.secl{list-style:none;margin:0;padding:0;display:grid;gap:10px}.secl li{position:relative;padding-left:16px;font-size:13px;line-height:1.45;color:var(--mute)}
+.secl li:before{content:"";position:absolute;left:2px;top:7px;width:6px;height:6px;border-radius:3px;background:var(--accent)}
+.secl li b{display:block;color:var(--ink);font-weight:600;font-size:13.5px}.secl-x{margin:12px 0 0;padding:10px 12px;border-radius:12px;background:var(--seg);font-size:12.5px;line-height:1.45;color:var(--mute)}.secl-x b{color:var(--ink)}.pwm.l1 i:nth-child(-n+2){background:var(--accent)}.pwm.l2 i:nth-child(-n+3),.pwm.l3 i{background:var(--ok)}
 
 @font-face{font-family:Inter;font-weight:500;font-display:swap;src:url(fonts/inter-latin-500-normal.woff2) format('woff2')}
 @font-face{font-family:Inter;font-weight:600;font-display:swap;src:url(fonts/inter-latin-600-normal.woff2) format('woff2')}
@@ -5012,7 +5015,7 @@ function renderSettings(){
   meCard()+walkCard()+
   '<div class="card"><h2>Appearance</h2><div class="seg">'+[['auto','Auto'],['light','Light'],['dark','Dark']].map(function(o){return '<button class="'+(themePref()===o[0]?'on':'')+'" data-act="theme" data-v="'+o[0]+'">'+o[1]+'</button>'}).join('')+'</div></div>'+
   (savedLabels().length?'<div class="card"><h2>Saved labels</h2><p class="note" style="margin-top:0">Labels you saved from Other. They show up when you add a keepsake or fact. Removing one does not change facts you already added.</p>'+savedLabels().map(function(l,i){return '<div class="item"><div class="t"><div class="l">'+esc(l)+'</div></div><button class="ghost sm" data-act="rmlabel" data-i="'+i+'">Remove</button></div>'}).join('')+'</div>':'')+
-  '<div class="card"><h2>Passcode</h2>'+pill+pass+(lockOn?bioRow(c):'')+'</div>'+
+  '<div class="card"><h2>Passcode</h2>'+pill+pass+(lockOn?bioRow(c):'')+'</div>'+secHtml(lockOn)+
   (window.NDAndroid&&NDAndroid.setSecure?'<div class="card"><h2>Screenshots</h2><label class="pswitch"><span><b>Allow screenshots</b><small style="display:block;color:var(--mute);font-weight:500;font-size:13px">Off keeps the app out of screenshots, screen recordings, and the recent-apps preview.</small></span><input type="checkbox" id="shots" role="switch"'+(shotsOn()?' checked':'')+'><i aria-hidden="true"></i></label>'+(shotsOn()?'<p class="note" style="margin:8px 0 0">Screenshots are on. Anything on screen, like passcode-protected facts, can be captured. Turn this off when you’re done.</p>':'')+'</div>':'')+shareCard()+holCard()+
   '<div class="card"><h2>Backup</h2><p class="note" style="margin-top:0"><b>Your data lives only on this phone.</b> We store nothing and keep no copy, so uninstalling the app erases everything. A backup file is the only way to get it back. Keep it somewhere safe, and keep a paper copy of any number you cannot afford to lose: paper never needs a battery.</p>'+
   '<p class="note">Last backup: <b>'+lb+'</b></p>'+
@@ -5029,6 +5032,23 @@ function renderSettings(){
 }
 // Each Settings card with a heading becomes a section that folds. setOpen (memory only) remembers which are open.
 var setOpen={};
+// How your data is protected (7.24): the security approach in plain words, folded like every Settings section.
+// Calm and accurate: each line says what the app does, then one honest line on what no app can do. Wording follows the platform.
+function secHtml(lockOn){
+  var android=!!(window.NDAndroid&&NDAndroid.setSecure),hw=android&&!!(window.NDAndroid&&NDAndroid.hwWrap);
+  var items=[
+    ['It stays on this phone','The app has no internet access, no accounts, and no servers. Nothing you add is ever sent anywhere, not even to the app’s maker.'],
+    ['Safe on any Wi-Fi',android?'Because the app never uses the internet, public or hacked Wi-Fi and hotspots have nothing to see.':'What you add never travels over the internet, so public or hacked Wi-Fi has nothing to see. Only the app itself downloads, over a secure connection.'],
+    [lockOn?'Your passcode locks it':'A passcode locks it',lockOn?'Everything you’ve added is scrambled (encrypted) on this phone, and only your passcode'+(android?' or fingerprint':'')+' opens it. Your passcode itself is never stored.':'Turn on a passcode above and everything you add is scrambled (encrypted) on this phone, so only your passcode opens it. Your passcode itself is never stored.'],
+    hw?['Sealed by your phone','Your lock is also sealed by your phone’s built-in security chip. Even someone who copied the app’s files couldn’t try passcodes anywhere else.']:null,
+    android?['Kept out of view','Screenshots and the recent-apps preview are blocked unless you allow them, and the app locks itself when you’ve been away for 30 seconds.']:['Locks itself','The app locks itself when you’ve been away for 30 seconds. Add it to your Home Screen so Safari keeps your data safe.'],
+    ['No hidden copies',android?'Your data is left out of Google backups and phone-to-phone transfers. Backups are files you save and keep yourself, scrambled with your passcode when one is on.':'Backups are files you save and keep yourself, scrambled with your passcode when one is on.'],
+    ['Sharing is your choice','A share card holds only what you pick, locked with a passphrase you give the other person yourself.'],
+    ['Checked with every update','Each new version is tested against deliberate attacks before it reaches you, and the protections are reviewed regularly as better ones come along.']
+  ].filter(Boolean);
+  return '<div class="card"><h2>How your data is protected</h2><ul class="secl">'+items.map(function(it){return '<li><b>'+esc(it[0])+'</b><span>'+esc(it[1])+'</span></li>'}).join('')+'</ul>'+
+    '<p class="secl-x"><b>What no app can do.</b> If someone else takes control of your phone itself, no app can fully protect what’s on screen. Keep your phone updated, use a screen lock, and install apps only from places you trust.</p></div>';
+}
 function foldSettings(a){
   [].forEach.call(a.querySelectorAll(':scope > .card'),function(card){
     var h=card.firstElementChild;if(!h||h.tagName!=='H2')return;
