@@ -1,5 +1,7 @@
 # Mind Over Memo
 
+> **This app has moved to https://mindovermemo.github.io/** (its own address). This old address keeps working so you can save a backup here and load it there.
+
 Memorize what matters: the people you love, their birthdays, phone numbers, and stories, practiced until you know them.
 
 **Open it:** https://theothernikonino.github.io/mind-over-memo/
