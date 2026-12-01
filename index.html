@@ -16,6 +16,9 @@
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F3FC">
 <style>
 @font-face{font-family:Inter;font-weight:400;font-display:swap;src:url(fonts/inter-latin-400-normal.woff2) format('woff2')}
+.pwm{display:flex;gap:4px;margin:8px 0 0}.pwm i{flex:1;height:5px;border-radius:3px;background:var(--line)}
+.pwm.l0 i:nth-child(-n+1){background:var(--bad)}.pwm.l1 i:nth-child(-n+2){background:var(--accent)}.pwm.l2 i:nth-child(-n+3),.pwm.l3 i{background:var(--ok)}
+
 @font-face{font-family:Inter;font-weight:500;font-display:swap;src:url(fonts/inter-latin-500-normal.woff2) format('woff2')}
 @font-face{font-family:Inter;font-weight:600;font-display:swap;src:url(fonts/inter-latin-600-normal.woff2) format('woff2')}
 @font-face{font-family:Inter;font-weight:700;font-display:swap;src:url(fonts/inter-latin-700-normal.woff2) format('woff2')}
@@ -901,7 +904,48 @@ function backend(){
 function b64(u8){var s='';for(var i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s)}
 function unb64(s){var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u}
 function randB64(n){var a=new Uint8Array(n);crypto.getRandomValues(a);return b64(a)}
-async function kdf(pass,saltB64){
+// scrypt (RFC 7914, 7.23): every passcode guess needs 32 MB of memory, so guessing on graphics cards is far slower than PBKDF2.
+// Android runs it in Java (Scrypt.java, NDAndroid.scrypt); the web version runs this copy. Both match the RFC test vectors.
+var SCRYPT={N:32768,r:8,p:1};
+function salsa8(B){
+  var x0=B[0],x1=B[1],x2=B[2],x3=B[3],x4=B[4],x5=B[5],x6=B[6],x7=B[7],x8=B[8],x9=B[9],x10=B[10],x11=B[11],x12=B[12],x13=B[13],x14=B[14],x15=B[15],u;
+  for(var i=0;i<8;i+=2){
+    u=x0+x12;x4^=u<<7|u>>>25;u=x4+x0;x8^=u<<9|u>>>23;u=x8+x4;x12^=u<<13|u>>>19;u=x12+x8;x0^=u<<18|u>>>14;
+    u=x5+x1;x9^=u<<7|u>>>25;u=x9+x5;x13^=u<<9|u>>>23;u=x13+x9;x1^=u<<13|u>>>19;u=x1+x13;x5^=u<<18|u>>>14;
+    u=x10+x6;x14^=u<<7|u>>>25;u=x14+x10;x2^=u<<9|u>>>23;u=x2+x14;x6^=u<<13|u>>>19;u=x6+x2;x10^=u<<18|u>>>14;
+    u=x15+x11;x3^=u<<7|u>>>25;u=x3+x15;x7^=u<<9|u>>>23;u=x7+x3;x11^=u<<13|u>>>19;u=x11+x7;x15^=u<<18|u>>>14;
+    u=x0+x3;x1^=u<<7|u>>>25;u=x1+x0;x2^=u<<9|u>>>23;u=x2+x1;x3^=u<<13|u>>>19;u=x3+x2;x0^=u<<18|u>>>14;
+    u=x5+x4;x6^=u<<7|u>>>25;u=x6+x5;x7^=u<<9|u>>>23;u=x7+x6;x4^=u<<13|u>>>19;u=x4+x7;x5^=u<<18|u>>>14;
+    u=x10+x9;x11^=u<<7|u>>>25;u=x11+x10;x8^=u<<9|u>>>23;u=x8+x11;x9^=u<<13|u>>>19;u=x9+x8;x10^=u<<18|u>>>14;
+    u=x15+x14;x12^=u<<7|u>>>25;u=x12+x15;x13^=u<<9|u>>>23;u=x13+x12;x14^=u<<13|u>>>19;u=x14+x13;x15^=u<<18|u>>>14;
+  }
+  B[0]+=x0;B[1]+=x1;B[2]+=x2;B[3]+=x3;B[4]+=x4;B[5]+=x5;B[6]+=x6;B[7]+=x7;B[8]+=x8;B[9]+=x9;B[10]+=x10;B[11]+=x11;B[12]+=x12;B[13]+=x13;B[14]+=x14;B[15]+=x15;
+}
+function blockMix(B,Y,X,r){
+  var i,j,n=2*r;X.set(B.subarray((n-1)*16,n*16));
+  for(i=0;i<n;i++){for(j=0;j<16;j++)X[j]^=B[i*16+j];salsa8(X);Y.set(X,i*16)}
+  for(i=0;i<r;i++){B.set(Y.subarray(2*i*16,2*i*16+16),i*16);B.set(Y.subarray((2*i+1)*16,(2*i+1)*16+16),(r+i)*16)}
+}
+async function scrypt(pass,salt,N,r,p,dkLen){
+  // HMAC pads short keys with zeros, so an empty password is the same as one zero byte (some browsers refuse empty keys).
+  var km=await crypto.subtle.importKey('raw',pass.length?pass:new Uint8Array(1),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  var pb=async function(s,len){var out=new Uint8Array(len);for(var i=1,o=0;o<len;i++,o+=32){var m=new Uint8Array(s.length+4);m.set(s);m[s.length]=i>>>24;m[s.length+1]=i>>>16&255;m[s.length+2]=i>>>8&255;m[s.length+3]=i&255;var u=new Uint8Array(await crypto.subtle.sign('HMAC',km,m));out.set(u.subarray(0,Math.min(32,len-o)),o)}return out};
+  var B=await pb(salt,p*128*r),w=32*r,X=new Uint32Array(w),Y=new Uint32Array(w),T=new Uint32Array(16),V=new Uint32Array(w*N);
+  for(var k=0;k<p;k++){
+    var o=k*128*r,i,q,m,b;
+    for(i=0;i<w;i++){q=o+i*4;X[i]=B[q]|B[q+1]<<8|B[q+2]<<16|B[q+3]<<24}
+    for(i=0;i<N;i++){V.set(X,i*w);blockMix(X,Y,T,r)}
+    for(i=0;i<N;i++){b=(X[w-16]&(N-1))*w;for(m=0;m<w;m++)X[m]^=V[b+m];blockMix(X,Y,T,r)}
+    for(i=0;i<w;i++){var v=X[i];q=o+i*4;B[q]=v&255;B[q+1]=v>>>8&255;B[q+2]=v>>>16&255;B[q+3]=v>>>24}
+  }
+  return pb(B,dkLen);
+}
+// Key derivation by version: 's1' scrypt (7.23 on); 'p1' PBKDF2-SHA256 150k, kept to open locks, backups, and cards made earlier.
+async function kdf(pass,saltB64,ver){
+  if(ver==='s1'){
+    if(window.NDAndroid&&NDAndroid.scrypt){var rs=NDAndroid.scrypt(pass,saltB64,SCRYPT.N,SCRYPT.r,SCRYPT.p,32);if(!rs)throw new Error('kdf');return String(rs)}
+    return b64(await scrypt(new TextEncoder().encode(pass),unb64(saltB64),SCRYPT.N,SCRYPT.r,SCRYPT.p,32));
+  }
   if(backend()==='android'){var r=NDAndroid.kdf(pass,saltB64);if(!r)throw new Error('kdf');return String(r)}
   var km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),'PBKDF2',false,['deriveBits']);
   var bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:unb64(saltB64),iterations:150000,hash:'SHA-256'},km,256);
@@ -919,8 +963,11 @@ async function aesDec(keyB64,blob){
   var pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(p[0])},k,unb64(p[1]));
   return new TextDecoder().decode(pt);
 }
-async function encText(pass,text){var salt=randB64(16),key=await kdf(pass,salt);return 'NDENC1:'+salt+'.'+await aesEnc(key,text)}
-async function decText(pass,blob){var p=blob.slice(7).trim(),i=p.indexOf('.'),key=await kdf(pass,p.slice(0,i));return aesDec(key,p.slice(i+1))}
+// Encrypted backups and share cards: NDENC2 (scrypt, 7.23 on); NDENC1 (PBKDF2) still opens.
+async function encText(pass,text){var salt=randB64(16),key=await kdf(pass,salt,'s1');return 'NDENC2:'+salt+'.'+await aesEnc(key,text)}
+async function decText(pass,blob){var p=blob.slice(7).trim(),i=p.indexOf('.'),key=await kdf(pass,p.slice(0,i),blob.indexOf('NDENC2:')===0?'s1':'p1');return aesDec(key,p.slice(i+1))}
+// The lock's data key, wrapped by the passcode, is wrapped once more by this phone's secure hardware on Android (HwKey.java).
+function hwOK(){try{return !!(window.NDAndroid&&NDAndroid.hwWrap&&NDAndroid.hwUnwrap)}catch(e){return false}}
 
 /* ---------- storage ---------- */
 function lockCfg(){try{return JSON.parse(localStorage.getItem(LK))}catch(e){return null}}
@@ -1280,6 +1327,7 @@ document.addEventListener('pointercancel',cropUp);
 document.addEventListener('keydown',function(e){if(e.key==='Enter'&&tour&&e.target&&e.target.id==='tourname'){e.preventDefault();tourNext();return}});
 document.addEventListener('keydown',function(e){if(e.key==='Enter'&&view==='iv'&&e.target&&/^iv[ady]$/.test(e.target.id)){e.preventDefault();var b=$('[data-act=ivok]');if(b)b.click()}});
 document.addEventListener('input',function(e){if(crop&&e.target.id==='cropz'){zoomCrop(+e.target.value);applyCrop()}});
+document.addEventListener('input',function(e){if(e.target.id==='np1'){var ps=$('#pwstr');if(ps)ps.innerHTML=pwMeter(e.target.value)}});
 // ---------- interview mode ----------
 // Sets: P partner, A parent or older relative, C child, S sibling or cousin, F friend, W coworker.
 var IVSETS={Partner:'P',Spouse:'P',Husband:'P',Wife:'P',Boyfriend:'P',Girlfriend:'P',Mother:'A',Father:'A',Stepmother:'A',Stepfather:'A',Grandmother:'A',Grandfather:'A','Mother-in-law':'A','Father-in-law':'A',Aunt:'A',Uncle:'A',Daughter:'C',Son:'C',Stepchild:'C',Granddaughter:'C',Grandson:'C',Niece:'C',Nephew:'C',Sister:'S',Brother:'S','Sister-in-law':'S','Brother-in-law':'S',Cousin:'S',Friend:'F',Neighbor:'F',Coworker:'W',Parent:'A',Grandparent:'A','Parent-in-law':'A','Aunt or uncle':'A',Child:'C',Grandchild:'C','Child-in-law':'C','Daughter-in-law':'C','Son-in-law':'C','Niece or nephew':'C',Sibling:'S','Sibling-in-law':'S',Stepsister:'S',Stepbrother:'S',Stepsibling:'S',Stepmother:'A',Stepfather:'A',Stepparent:'A','Stepmother-in-law':'A','Stepfather-in-law':'A','Stepparent-in-law':'A'};
@@ -1707,8 +1755,10 @@ function txStart(pid,step){var p=personById(pid);if(!p)return;tx={pid:pid,step:s
   view='tx';say('');render();window.scrollTo(0,0)}
 function txBack(){if(!tx){view='person';render();return}if(tx.step==='msg')tx.step='pick';else if(tx.step==='review')tx.step='paste';else{txLeave();return}render();window.scrollTo(0,0)}
 function txLeave(){var pid=tx&&tx.pid;tx=null;view='person';cur=pid||cur;render();window.scrollTo(0,0)}
-function copyText(t){
-  var done=function(){toast('Copied. Paste it into a text.')};
+// sensitive (7.23): on Android the copy is marked sensitive (no preview) and cleared after a minute if it's still there.
+function copyText(t,sensitive){
+  var done=function(){toast('Copied. Paste it into a text.'+(sensitive&&window.NDAndroid&&NDAndroid.copyText?' It clears from the clipboard after a minute.':''))};
+  try{if(window.NDAndroid&&NDAndroid.copyText){if(NDAndroid.copyText(String(t),!!sensitive)){done();return}}}catch(x){}
   try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,function(){fallback()});return}}catch(x){}
   fallback();
   function fallback(){try{var a=document.createElement('textarea');a.value=t;a.setAttribute('readonly','');a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();var ok=document.execCommand('copy');document.body.removeChild(a);if(ok)done();else toast('Copy didn’t work here. Select the message and copy it.',true)}catch(x){toast('Copy didn’t work here. Select the message and copy it.',true)}}
@@ -2046,7 +2096,7 @@ async function shMakeCard(){
   if(!backend()){sh.err='This device can’t encrypt a card.';render();return}
   if(!sh.pass)sh.pass=shPass();
   var b=shBuild();sh.cnt=b.cnt;
-  try{var enc=await encText(sh.pass,JSON.stringify(b.obj));sh.card='MOMSHARE1:'+enc.slice(7)}catch(e){sh.err='The card could not be made.'}
+  try{var enc=await encText(sh.pass,JSON.stringify(b.obj));sh.card='MOMSHARE2:'+enc.slice(7)}catch(e){sh.err='The card could not be made.'}
   render();
 }
 function shMessage(){return 'Here’s a Mind Over Memo share card'+(sh.from?' from '+sh.from:'')+'. In the app, open Settings, then Share cards, then Open a card, and paste this whole message. I’ll tell you the passphrase separately.\n\n'+sh.card}
@@ -2079,10 +2129,10 @@ function renderShare(){
 }
 // ---------- opening a card ----------
 function roStart(){ro={step:'paste',blob:'',err:'',obj:null,map:{}};view='shopen';say('');render();window.scrollTo(0,0)}
-function roExtract(t){var m=String(t||'').match(/MOMSHARE1:[A-Za-z0-9+\/=._-]+/);return m?m[0]:''}
+function roExtract(t){var m=String(t||'').match(/MOMSHARE[12]:[A-Za-z0-9+\/=._-]+/);return m?m[0]:''}
 async function roOpen(pass){
   try{
-    var plain=await decText(pass,'NDENC1:'+ro.blob.slice(10)),o=JSON.parse(plain);
+    var plain=await decText(pass,'NDENC'+ro.blob.charAt(8)+':'+ro.blob.slice(10)),o=JSON.parse(plain);
     if(!o||o.app!=='momshare'||!Array.isArray(o.people))throw new Error('bad');
     o.people=o.people.filter(function(p){return p&&typeof p.name==='string'&&p.name.trim()}).map(function(p){return {id:String(p.id||uid()),name:String(p.name).trim().slice(0,80),kind:p.kind==='other'?'other':'person',trip:tripClean(p.trip)||undefined,photo:typeof p.photo==='string'&&PHOTO_RE.test(p.photo)?p.photo:'',facts:Array.isArray(p.facts)?p.facts.filter(function(x){return x&&x.value!=null&&x.value!==''}).map(function(x){var y={label:String(x.label||'').slice(0,60),type:['num','date','text'].indexOf(x.type)>-1?x.type:'text',value:String(x.value).slice(0,200),annual:!!x.annual};if(typeof x.link==='string')y.link=x.link;if(x.noLink)y.noLink=true;if(typeof x.sub==='string'&&x.sub.trim())y.sub=x.sub.trim().slice(0,40);return y}):[]}});
     o.from=typeof o.from==='string'?o.from.slice(0,40):'';o.id=typeof o.id==='string'?o.id.slice(0,40):uid();
@@ -2153,7 +2203,7 @@ function linkSheet(){
 function getItem(key){var k=key.split('|'),p=personById(k[0]),f=null;if(p)for(var i=0;i<p.facts.length;i++)if(p.facts[i].id===k[1])f=p.facts[i];return {p:p,f:f}}
 // The app always stays out of screenshots and screen recordings, with or without a passcode.
 // Screenshots and the recent-apps preview stay blocked unless Allow screenshots is on (prefs.shots).
-function shotsOn(){return prefs.shots!==false}
+function shotsOn(){return prefs.shots===true}
 function secure(){try{if(window.NDAndroid&&NDAndroid.setSecure)NDAndroid.setSecure(!shotsOn())}catch(e){}}
 
 /* ---------- dates ---------- */
@@ -4511,7 +4561,7 @@ async function planCard(t){
   if(!backend()){toast('This device can’t encrypt a card.',true);return}
   var tr=JSON.parse(JSON.stringify(t.trip));delete tr.plan;delete tr.with;delete tr.skip;
   var obj={app:'momshare',v:1,id:uid(),from:me().name||'',at:Date.now(),people:[{id:t.id,name:t.name,kind:'other',facts:[],trip:tr}]};
-  var pass=shPass(),card;try{card='MOMSHARE1:'+(await encText(pass,JSON.stringify(obj))).slice(7)}catch(e){toast('The card could not be made.',true);return}
+  var pass=shPass(),card;try{card='MOMSHARE2:'+(await encText(pass,JSON.stringify(obj))).slice(7)}catch(e){toast('The card could not be made.',true);return}
   var msg='Here are my travel plans'+(me().name?' from '+me().name:'')+' as a Mind Over Memo share card. In the app, open Settings, then Share cards, then Open a card, and paste this whole message. I’ll tell you the passphrase separately.\n\n'+card;
   tplans.pass=pass;planShared(t);render();shareTextOut(msg,'Copied the share card.');
 }
@@ -4947,11 +4997,11 @@ function renderSettings(){
   var pass=lockOn?
    '<p class="note">Passcode is on'+(c.enc?' and your data is encrypted on this phone':'')+'. The app locks after you leave it for 30 seconds.</p><div class="row gap"><button class="sec" data-act="locknow">Lock now</button></div>'+
    '<label class="f">Current passcode</label><input type="password" id="cp" autocomplete="off">'+
-   '<label class="f">New passcode</label><input type="password" id="np1" autocomplete="off"><label class="f">Repeat new passcode</label><input type="password" id="np2" autocomplete="off">'+
+   '<label class="f">New passcode</label><input type="password" id="np1" autocomplete="off"><div id="pwstr" aria-live="polite"></div><label class="f">Repeat new passcode</label><input type="password" id="np2" autocomplete="off">'+
    '<div class="row gap"><button class="sec" data-act="changepass">Change</button><button class="sec" data-act="offpass">Turn off</button></div>'+
-   '<p class="note">Turn off needs the current passcode above.</p>':
-   '<p class="note">Choose a passcode of 6 or more characters (longer is stronger). It also encrypts everything stored on this phone. There is no account and no recovery: if you forget it, the only way back in is erasing the app data.</p>'+
-   '<label class="f">New passcode</label><input type="password" id="np1" autocomplete="off"><label class="f">Repeat passcode</label><input type="password" id="np2" autocomplete="off">'+
+   '<p class="note">Turn off needs the current passcode above.</p>'+a11yNote(false):
+   '<p class="note">Choose a passcode of 6 or more characters. A few unrelated words are strongest. It also encrypts everything stored on this phone. There is no account and no recovery: if you forget it, the only way back in is erasing the app data.</p>'+
+   '<label class="f">New passcode</label><input type="password" id="np1" autocomplete="off"><div id="pwstr" aria-live="polite"></div><label class="f">Repeat passcode</label><input type="password" id="np2" autocomplete="off">'+
    '<button class="gap" data-act="setpass">Turn on passcode</button>';
   var enc=(lockOn&&backend())?'<label class="chk"><input type="checkbox" id="encbk" checked> Encrypt backup with my passcode</label>':'';
   var lb=prefs.lastBackup?new Date(prefs.lastBackup).toLocaleDateString():'never';
@@ -5040,11 +5090,17 @@ window.NDBio=function(r){
     render();
   }
 };
+// Apps that can read the screen (7.23, Android): a gentle note on the lock screen and in Settings. It never blocks anything.
+function a11yList(){try{if(window.NDAndroid&&NDAndroid.a11yApps){var a=JSON.parse(String(NDAndroid.a11yApps()));return Array.isArray(a)?a.filter(function(x){return typeof x==='string'&&x}).map(function(x){return x.slice(0,40)}).slice(0,6):[]}}catch(e){}return []}
+function a11yNote(short){
+  var a=a11yList();if(!a.length)return '';
+  return '<p class="note a11yn">'+(a.length===1?esc(a[0])+' can':oxford(a.map(esc))+' can')+' read your screen while the app is open'+(short?'.':', including what you type.')+' If you don’t recognize '+(a.length===1?'it':'one')+', turn it off in your phone’s Accessibility settings.</p>';
+}
 function renderLock(){
   var c=lockCfg()||{},wait=Math.max(0,Math.ceil(((c.until||0)-Date.now())/1000));
   return '<div class="center" style="padding-top:12vh"><div style="display:flex;justify-content:center;margin-bottom:6px">'+logo(true)+'</div><p class="tagline">Memorize what matters</p><p class="sub">'+(bioOn()?'Use your fingerprint or passcode':'Enter your passcode')+'</p>'+(bioOn()?(function(){if(!bioTried){bioTried=true;setTimeout(bioStart,250)}return '<button class="gap" data-act="bioopen" style="margin-bottom:12px">Unlock with fingerprint</button>'})():'')+'<div class="card"><input type="password" id="lockin" autocomplete="off" placeholder="Passcode"><button class="gap" data-act="unlock">Unlock</button>'+
   (lockmsg?'<p class="note" style="color:var(--bad)">'+esc(lockmsg)+(wait?' ('+wait+'s)':'')+'</p>':'')+'</div>'+
-  '<p class="note" style="margin-top:14px">Forgot your passcode? There’s no way around it, by design. To start over, clear this app’s storage in your phone’s settings, then restore a backup.</p></div>';
+  a11yNote(true)+'<p class="note" style="margin-top:14px">Forgot your passcode? There’s no way around it, by design. To start over, clear this app’s storage in your phone’s settings, then restore a backup.</p></div>';
 }
 function drillHead(){
   var tog=S.kind==='flash'?
@@ -5548,7 +5604,7 @@ function importCsvText(txt){
 }
 async function importText(txt){
   txt=txt.trim();
-  if(txt.indexOf('NDENC1:')===0){
+  if(/^NDENC[12]:/.test(txt)){
     if(!backend()){toast('This device cannot open encrypted backups.',true);return}
     // Try the app's own passcode quietly first; otherwise ask for the backup's passcode.
     if(sessionPass){try{var plain=await decText(sessionPass,txt);if(plain!=null){importPlain(plain,true);return}}catch(e){}}
@@ -5608,16 +5664,52 @@ function validDate(mo,d,y){var dt=new Date(y||2000,mo-1,d);return mo>=1&&mo<=12&
 /* ---------- passcode ---------- */
 async function verifyPass(pw){
   var c=lockCfg();if(!c)return {ok:true};
-  if(c.enc){try{var kek=await kdf(pw,c.ksalt),k=await aesDec(kek,c.wrapped);return {ok:!!k,key:k}}catch(e){return {ok:false}}}
+  if(c.enc){
+    var wr=c.wrapped;
+    if(c.hw){var hu=null;try{hu=hwOK()?NDAndroid.hwUnwrap(wr):null}catch(e){}if(!hu)return {ok:false,hwErr:true};wr=String(hu)}
+    try{var kek=await kdf(pw,c.ksalt,c.kdf||'p1'),k=await aesDec(kek,wr);return {ok:!!k,key:k}}catch(e){return {ok:false}}
+  }
   return {ok:hashPass(pw,c.salt)===c.hash};
 }
-async function makeEncCfg(pass,keyB64){var ks=randB64(16),kek=await kdf(pass,ks),w=await aesEnc(kek,keyB64);return {enc:1,ksalt:ks,wrapped:w,fails:0,until:0}}
+// Passcode strength (7.23): a rough guess at how hard it is to guess, with a nudge toward a few unrelated words.
+// The most common passcodes are refused outright.
+var COMMONPW=['123456','1234567','12345678','123456789','1234567890','654321','987654','111111','000000','222222','333333','444444','555555','666666','777777','888888','999999','121212','112233','123123','159753','password','password1','passw0rd','qwerty','qwerty123','qwertyuiop','asdfgh','zxcvbn','abc123','abcdef','iloveyou','letmein','welcome','monkey','dragon','sunshine','princess','football','baseball','admin1','master','shadow'];
+function pwSeqLen(s){var best=1,run=1;for(var i=1;i<s.length;i++){var d=s.charCodeAt(i)-s.charCodeAt(i-1);if((d===1||d===-1||d===0)&&(i<2||d===s.charCodeAt(i-1)-s.charCodeAt(i-2))){run++;if(run>best)best=run}else run=1}return best}
+function passStrength(pw){
+  var s=String(pw||'');if(!s)return null;
+  if(COMMONPW.indexOf(s.toLowerCase())>=0)return {lv:0,common:true};
+  var core=s.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g,'');
+  if(core&&COMMONPW.indexOf(core)>=0)return {lv:0};    // password123, !qwerty
+  var cs=0;if(/[a-z]/.test(s))cs+=26;if(/[A-Z]/.test(s))cs+=26;if(/\d/.test(s))cs+=10;if(/[^A-Za-z0-9]/.test(s))cs+=33;
+  var eff=s.length-pwSeqLen(s)+1;                       // a run like 1234 or aaaa counts as one character
+  if(/^(.{1,3})\1+$/.test(s))eff=Math.min(eff,3);       // a short repeat like abab or 121212
+  var bits=eff*Math.log2(Math.max(cs,10));
+  var words=s.split(/[\s\-_.,]+/).filter(function(w){return /^[A-Za-z]{3,}$/.test(w)}).length;
+  if(words>=3)bits=Math.max(bits,words*12);
+  return {lv:bits<30?0:bits<45?1:bits<60?2:3};
+}
+function pwMeter(pw){
+  var st=passStrength(pw);if(!st)return '';
+  var name=st.common?'One of the most common passcodes. Choose another.':['Easy to guess.','Okay.','Strong.','Very strong.'][st.lv];
+  return '<div class="pwm l'+st.lv+'" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p class="note" style="margin:4px 0 0"><b>'+name+'</b>'+(st.lv<2&&!st.common?' A few unrelated words, like “maple tractor velvet harbor”, are easy to remember and hard to guess.':'')+'</p>';
+}async function makeEncCfg(pass,keyB64){
+  var ks=randB64(16),kek=await kdf(pass,ks,'s1'),w=await aesEnc(kek,keyB64),c={enc:1,kdf:'s1',ksalt:ks,wrapped:w,fails:0,until:0};
+  if(hwOK()){var hw=null;try{hw=NDAndroid.hwWrap(w)}catch(e){}if(hw){c.wrapped=String(hw);c.hw=1}}
+  return c;
+}
+// Locks made before 7.23 move to scrypt (and the phone's secure hardware on Android) the next time the passcode is typed.
+function lockOld(c){return !!(c&&c.enc&&(c.kdf!=='s1'||(hwOK()&&!c.hw)))}
+async function lockUpgrade(pw,key){
+  var c=lockCfg();if(!lockOld(c)||!key)return;
+  try{var n=await makeEncCfg(pw,key);if(c.bio)n.bio=1;setLock(n)}catch(e){}
+}
 async function doUnlock(){
   var c=lockCfg(),pw=($('#lockin')||{}).value||'';
   if(!c){locked=false;render();return}
   var now=Date.now();
   if((c.until||0)>now){lockmsg='Too many tries. Wait a moment.';render();return}
   var v=await verifyPass(pw),raw=null;
+  if(v.hwErr){lockmsg='This phone’s secure storage couldn’t open the lock. Clear the app’s storage in your phone’s settings, then restore a backup.';render();return}
   if(v.ok){
     if(c.enc){
       try{raw=localStorage.getItem(K2)}catch(e){}
@@ -5633,6 +5725,7 @@ async function doUnlock(){
     if(!c.enc&&backend()){
       try{var nk=randB64(32);setLock(await makeEncCfg(pw,nk));dek=nk;save();await writeChain;say('Your data is now encrypted on this phone.')}catch(e){}
     }else if(c.enc&&raw&&raw.indexOf('NDV3:')!==0){save()}
+    if(c.enc&&lockOld(c))await lockUpgrade(pw,v.key);
     if(c.enc)hydratePhotos();
     render();
   }else{
@@ -5689,7 +5782,7 @@ document.addEventListener('click',async function(e){
   if(act==='shnext'){if(!sh)return;if(sh.step==='pick'){if(!sh.sel.length)return;sh.step='what'}else if(sh.step==='what'){sh.step='send';sh.card='';sh.err='';render();await shMakeCard();window.scrollTo(0,0);return}render();window.scrollTo(0,0);return}
   if(act==='shnewpass'){if(sh){sh.pass=shPass();sh.card='';render();await shMakeCard()}return}
   if(act==='shsend'||act==='shcopy'||act==='shsave'){if(!sh||!sh.card)return;var fe=$('#shfrom');if(fe&&fe.value.trim()!==sh.from){sh.from=fe.value.trim().slice(0,40);await shMakeCard()}
-    if(act==='shsend')sendText('',shMessage());else if(act==='shcopy')copyText(shMessage());else{var wf=await saveOut('mind-over-memo-share-card.txt',sh.card,'text/plain');if(wf&&wf!=='cancel')toast('Card ready. Send the file, and the passphrase separately.');else toast(saveMsg(wf,''),wf===false)}
+    if(act==='shsend')sendText('',shMessage());else if(act==='shcopy')copyText(shMessage(),true);else{var wf=await saveOut('mind-over-memo-share-card.txt',sh.card,'text/plain');if(wf&&wf!=='cancel')toast('Card ready. Send the file, and the passphrase separately.');else toast(saveMsg(wf,''),wf===false)}
     sh.step='sent';render();window.scrollTo(0,0);return}
   if(act==='shdone'){sh=null;view='settings';render();window.scrollTo(0,0);return}
   if(act==='ronext'){var rb=roExtract(($('#rotext')||{}).value);if(!rb){ro.err='That doesn’t look like a share card. Paste the whole message.';render();return}ro.blob=rb;ro.step='pass';ro.err='';render();return}
@@ -6082,6 +6175,7 @@ document.addEventListener('click',async function(e){
   if(act==='setpass'){
     var a=$('#np1').value,b=$('#np2').value;
     if(a.length<6){toast('Use at least 6 characters. Longer is stronger.',true);render();return}
+    if((passStrength(a)||{}).common){toast('That’s one of the most common passcodes. Choose another.',true);render();return}
     if(a!==b){toast('The two passcodes do not match.',true);render();return}
     if(backend()){
       try{var nk=randB64(32);setLock(await makeEncCfg(a,nk));dek=nk;sessionPass=a;save();await writeChain;secure();toast('Passcode is on. Your data is now encrypted on this phone.')}
@@ -6098,10 +6192,11 @@ document.addEventListener('click',async function(e){
     if(!vv.ok){toast('Current passcode is wrong.',true);render();return}
     if(act==='offpass'){
       try{await writeChain}catch(x){}
-      bioOff();setLock(null);dek='';sessionPass='';save();secure();toast('Passcode turned off. Your data is stored unencrypted again.');render();return;
+      bioOff();try{if(hwOK()&&NDAndroid.hwClear)NDAndroid.hwClear()}catch(x){}setLock(null);dek='';sessionPass='';save();secure();toast('Passcode turned off. Your data is stored unencrypted again.');render();return;
     }
     var n1=$('#np1').value,n2=$('#np2').value;
     if(n1.length<6){toast('Use at least 6 characters for the new passcode.',true);render();return}
+    if((passStrength(n1)||{}).common){toast('That’s one of the most common passcodes. Choose another.',true);render();return}
     if(n1!==n2){toast('The new passcodes do not match.',true);render();return}
     if(backend()){
       try{var nk2=(c.enc&&dek)?dek:randB64(32),hadBio=!!c.bio&&nk2===dek;setLock(await makeEncCfg(n1,nk2));if(hadBio){var nb=lockCfg();nb.bio=1;setLock(nb)}else bioOff();dek=nk2;sessionPass=n1;save();await writeChain}
@@ -6159,7 +6254,7 @@ document.addEventListener('change',async function(e){
   if(t.id==='bioon'){
     if(t.checked){if(!dek||!bioOK()){t.checked=false;toast('Unlock with your passcode first.',true);return}bioPending='enroll';try{NDAndroid.bioEnroll(dek)}catch(x){bioPending='';t.checked=false;toast('Could not turn on fingerprint unlock.',true)}return}
     bioOff();toast('Fingerprint unlock is off.');render();return}
-  if(t.id==='shots'){if(t.checked)delete prefs.shots;else prefs.shots=false;savePrefs();secure();toast(t.checked?'Screenshots are allowed.':'Screenshots are blocked again.');render();return}
+  if(t.id==='shots'){if(t.checked)prefs.shots=true;else delete prefs.shots;savePrefs();secure();toast(t.checked?'Screenshots are allowed.':'Screenshots are blocked again.');render();return}
   if(t.classList&&t.classList.contains('shchk')&&sh){var sid=t.dataset.id;sh.sel=sh.sel.filter(function(x){return x!==sid});if(t.checked)sh.sel.push(sid);render();return}
   if(t.classList&&t.classList.contains('shopt')&&sh){sh.opts[t.dataset.k]=t.checked;return}
   if(t.id==='roinput'&&t.files&&t.files[0]){var rf=t.files[0];var rtx=await rf.text();var rb2=roExtract(rtx);t.value='';if(!rb2){ro.err='That file isn’t a share card.';render();return}ro.blob=rb2;ro.step='pass';ro.err='';render();return}
@@ -6296,7 +6391,7 @@ window.NDBack=function(){
   return false;
 };
 window.NDAway=function(ms){if(lockCfg()&&!locked&&ms>30000){lockNow()}};
-window.__nd={airlineIcon:function(al,no){return airlineArt({al:al,no:no})[0]},ivFitsFor:function(id,q){var p=personById(id);return !!(p&&QIDX[q]&&ivFits(p,QIDX[q]))},tripPictures:function(id,start){var t=personById(id);if(!isTrip(t))return null;return {share:tripShareSvg(t,{dates:true,how:true,songs:true,start:!!start}).svg,plans:planShareSvg(t).svg,map:tripMap(t,300,170,false)}},waterRoute:function(a,b){var A=cityFind(a),B=cityFind(b);var r=A&&B?waterRoute(A,B):null;return r?{pts:r.length,miles:Math.round(routeMiles(r)),route:r}:null},parseLL:function(t){return parseLL(t)},cityFind:function(c,co){var f=cityFind(c,co);return f?{c:f.c,co:f.co,lat:f.lat,lon:f.lon,tx:!!inTexas(f)}:null},txCount:function(){return Object.keys(txPlaces()).length},iconLabel:function(c,co){var a=cityIconArt(c,co);return a?a[0]:'Plane'},dayKey:function(){return dayKey()},findSong:function(n){return musics().some(function(p){return isSong(p)&&p.name===n})},setCallDelay:function(ms){CALL_DELAY=ms},restoreIn:function(o){var r=mergeIn(o,{restore:true});save();return r},ruleDates:function(r,y){var p=parseRule(r);return p?ruleDates(p,y).map(function(d){return (d.getMonth()+1)+'/'+d.getDate()}):null},solarIso:function(y,m){return new Date(solarMs(y,m)).toISOString()},mergeIn:function(o){var r=mergeIn(o);save();return r},toCsv:toCsv,fillable:fillable,shPass:shPass,txParse:txParse,txDate:txDate,youRel:youRel,ivAsks:function(id,v){var q=QIDX[id];return q?ivAskFor(q,null,v):null},ivBank:function(){return QB.map(function(q){return {id:q.id,asks:q.asks}})},startCrop:function(w,h,id){startCrop({url:"",im:null,w:w,h:h},id);render()},cropState:function(){return crop&&{z:crop.z,ox:crop.ox,oy:crop.oy,rect:cropRect()}},sentenceLines:sentenceLines,setLongPressMs:function(ms){LONGPRESS_MS=ms},sha256hex:sha256hex,hashPass:hashPass,setSpeedMs:function(ms){SPEED_MS=ms},getPrefs:function(){return prefs},avClean:avClean,avKeys:AV_KEYS,photoMeta:function(){return phMeta},mdText:mdText,musicFindings:musicFindings,tripShareText:function(id,o){return tripShareText(personById(id),o)},tripShareSvg:function(id,o){return tripShareSvg(personById(id),o).svg},ivOpenIds:function(id){var p=personById(id);return p?QB.filter(function(q){return ivOpen(p,q,null)}).map(function(q){return q.id}):[]},photosReady:function(){return phReady}};
+window.__nd={copyText:function(t,s){copyText(t,s)},scryptHex:async function(p,s,N,r,pp,len){var o=await scrypt(new TextEncoder().encode(p),new TextEncoder().encode(s),N,r,pp,len);return Array.from(o).map(function(x){return ('0'+x.toString(16)).slice(-2)}).join('')},passStrength:function(p){return passStrength(p)},decText:function(p,b){return decText(p,b)},airlineIcon:function(al,no){return airlineArt({al:al,no:no})[0]},ivFitsFor:function(id,q){var p=personById(id);return !!(p&&QIDX[q]&&ivFits(p,QIDX[q]))},tripPictures:function(id,start){var t=personById(id);if(!isTrip(t))return null;return {share:tripShareSvg(t,{dates:true,how:true,songs:true,start:!!start}).svg,plans:planShareSvg(t).svg,map:tripMap(t,300,170,false)}},waterRoute:function(a,b){var A=cityFind(a),B=cityFind(b);var r=A&&B?waterRoute(A,B):null;return r?{pts:r.length,miles:Math.round(routeMiles(r)),route:r}:null},parseLL:function(t){return parseLL(t)},cityFind:function(c,co){var f=cityFind(c,co);return f?{c:f.c,co:f.co,lat:f.lat,lon:f.lon,tx:!!inTexas(f)}:null},txCount:function(){return Object.keys(txPlaces()).length},iconLabel:function(c,co){var a=cityIconArt(c,co);return a?a[0]:'Plane'},dayKey:function(){return dayKey()},findSong:function(n){return musics().some(function(p){return isSong(p)&&p.name===n})},setCallDelay:function(ms){CALL_DELAY=ms},restoreIn:function(o){var r=mergeIn(o,{restore:true});save();return r},ruleDates:function(r,y){var p=parseRule(r);return p?ruleDates(p,y).map(function(d){return (d.getMonth()+1)+'/'+d.getDate()}):null},solarIso:function(y,m){return new Date(solarMs(y,m)).toISOString()},mergeIn:function(o){var r=mergeIn(o);save();return r},toCsv:toCsv,fillable:fillable,shPass:shPass,txParse:txParse,txDate:txDate,youRel:youRel,ivAsks:function(id,v){var q=QIDX[id];return q?ivAskFor(q,null,v):null},ivBank:function(){return QB.map(function(q){return {id:q.id,asks:q.asks}})},startCrop:function(w,h,id){startCrop({url:"",im:null,w:w,h:h},id);render()},cropState:function(){return crop&&{z:crop.z,ox:crop.ox,oy:crop.oy,rect:cropRect()}},sentenceLines:sentenceLines,setLongPressMs:function(ms){LONGPRESS_MS=ms},sha256hex:sha256hex,hashPass:hashPass,setSpeedMs:function(ms){SPEED_MS=ms},getPrefs:function(){return prefs},avClean:avClean,avKeys:AV_KEYS,photoMeta:function(){return phMeta},mdText:mdText,musicFindings:musicFindings,tripShareText:function(id,o){return tripShareText(personById(id),o)},tripShareSvg:function(id,o){return tripShareSvg(personById(id),o).svg},ivOpenIds:function(id){var p=personById(id);return p?QB.filter(function(q){return ivOpen(p,q,null)}).map(function(q){return q.id}):[]},photosReady:function(){return phReady}};
 
 secure();
 render();
