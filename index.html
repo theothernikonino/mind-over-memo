@@ -5452,6 +5452,25 @@ function writeFile(name,text){
   a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();
   setTimeout(function(){URL.revokeObjectURL(u)},4000);return true;
 }
+// Saving a file (7.23). The file is always made on the phone; nothing goes to the website.
+// Android saves to Downloads. Phones and tablets with a share sheet (iPhone Safari) get it, so "Save to Files" is offered
+// instead of Safari's "Do you want to download ... on theothernikonino.github.io?", which reads as if the data went to the site.
+// Resolves 'saved' (Android), 'shared' (picked in the share sheet), 'asked' (the browser's download prompt), 'cancel', or false.
+function saveOut(name,text,type){
+  if(window.NDAndroid&&NDAndroid.saveText)return Promise.resolve(NDAndroid.saveText(name,text)?'saved':false);
+  var f=null;try{f=new File([text],name,{type:type||'text/plain'})}catch(e){}
+  var touch=false;try{touch=window.matchMedia('(pointer:coarse)').matches}catch(e){}
+  if(f&&touch&&navigator.share&&navigator.canShare){try{if(navigator.canShare({files:[f]}))return navigator.share({files:[f]}).then(function(){return 'shared'},function(e){if(e&&e.name==='AbortError')return 'cancel';return writeFile(name,text)?'asked':false})}catch(e){}}
+  return Promise.resolve(writeFile(name,text)?'asked':false);
+}
+// What to say after saving: honest about what happened, and clear that the file stays with you.
+function saveMsg(r,what,extra){
+  if(r==='saved')return 'Saved '+what+' to Downloads.'+(extra?' '+extra:'');
+  if(r==='shared')return 'Your '+(what.indexOf('backup')>=0?'backup':'file')+' is ready where you sent it.'+(extra?' '+extra:'');
+  if(r==='cancel')return 'Not saved.';
+  if(r==='asked')return 'Your phone made '+what+'. If it asks, tap Download to keep it on this phone. Nothing is sent to the website.'+(extra?' '+extra:'');
+  return 'Could not save a file here.';
+}
 /* ---------- CSV export / import ---------- */
 function csvCell(v){
   var t=String(v==null?'':v);
@@ -5670,7 +5689,7 @@ document.addEventListener('click',async function(e){
   if(act==='shnext'){if(!sh)return;if(sh.step==='pick'){if(!sh.sel.length)return;sh.step='what'}else if(sh.step==='what'){sh.step='send';sh.card='';sh.err='';render();await shMakeCard();window.scrollTo(0,0);return}render();window.scrollTo(0,0);return}
   if(act==='shnewpass'){if(sh){sh.pass=shPass();sh.card='';render();await shMakeCard()}return}
   if(act==='shsend'||act==='shcopy'||act==='shsave'){if(!sh||!sh.card)return;var fe=$('#shfrom');if(fe&&fe.value.trim()!==sh.from){sh.from=fe.value.trim().slice(0,40);await shMakeCard()}
-    if(act==='shsend')sendText('',shMessage());else if(act==='shcopy')copyText(shMessage());else{var wf=writeFile('mind-over-memo-share-card.txt',sh.card);if(wf!==false)toast('Card saved. Send the file, and the passphrase separately.')}
+    if(act==='shsend')sendText('',shMessage());else if(act==='shcopy')copyText(shMessage());else{var wf=await saveOut('mind-over-memo-share-card.txt',sh.card,'text/plain');if(wf&&wf!=='cancel')toast('Card ready. Send the file, and the passphrase separately.');else toast(saveMsg(wf,''),wf===false)}
     sh.step='sent';render();window.scrollTo(0,0);return}
   if(act==='shdone'){sh=null;view='settings';render();window.scrollTo(0,0);return}
   if(act==='ronext'){var rb=roExtract(($('#rotext')||{}).value);if(!rb){ro.err='That doesn’t look like a share card. Paste the whole message.';render();return}ro.blob=rb;ro.step='pass';ro.err='';render();return}
@@ -6103,9 +6122,9 @@ document.addEventListener('click',async function(e){
         if(!sessionPass){toast('To encrypt a backup, lock the app and unlock it once with your passcode.',true);render();return}
         text=await encText(sessionPass,text);
       }
-      var ok=writeFile('mind-over-memo-backup.txt',text);
-      if(ok!==false){prefs.lastBackup=Date.now();savePrefs()}
-      toast(ok===false?'Could not save a file here.':'Saved mind-over-memo-backup.txt to Downloads'+(useEnc?' (encrypted).':'.')+' Keep a copy somewhere safe. If you uninstall the app, this file is all that is left.',ok===false);
+      var ok=await saveOut('mind-over-memo-backup.txt',text,'text/plain');
+      if(ok&&ok!=='cancel'){prefs.lastBackup=Date.now();savePrefs()}
+      toast(saveMsg(ok,'mind-over-memo-backup.txt'+(useEnc?' (encrypted)':''),'Keep a copy somewhere safe. If you uninstall the app, this file is all that is left.'),ok===false);
     }catch(x){toast('Could not save the backup.',true)}
     render();return;
   }
@@ -6116,8 +6135,8 @@ document.addEventListener('click',async function(e){
   if(act==='csvimport'){$('#csvfile').click();return}
   if(act==='csvexport'){
     if(!factTotal()&&!data.people.length){toast('Nothing to export yet.',true);render();return}
-    var okc=writeFile('mind-over-memo-list.csv',toCsv());
-    toast(okc===false?'Could not save a file here.':'Saved mind-over-memo-list.csv to Downloads. It is plain text and not encrypted.',okc===false);render();return;
+    var okc=await saveOut('mind-over-memo-list.csv',toCsv(),'text/csv');
+    toast(saveMsg(okc,'mind-over-memo-list.csv','It is plain text and not encrypted.'),okc===false);render();return;
   }
 });
 
