@@ -15,6 +15,14 @@ img{width:72px;height:72px;border-radius:18px}
 h1{font-size:26px;line-height:1.25;margin:20px 0 8px}
 p{margin:0 0 24px;color:#C9C2DA}
 a.go{display:block;text-align:center;background:#FF8A5B;color:#1B1530;font-weight:600;text-decoration:none;padding:14px 18px;border-radius:14px}
+#left{margin-top:36px;padding-top:24px;border-top:1px solid #2E2648}
+#left p{margin:0 0 16px}
+#left button{display:block;width:100%;box-sizing:border-box;font-family:inherit;font-size:16px;font-weight:600;line-height:1.3;padding:13px 18px;border-radius:14px;margin:0 0 12px;cursor:pointer}
+#save{background:transparent;color:#F4F1FA;border:1px solid #6E6390}
+#erase{background:transparent;color:#FF8A8A;border:1px solid #7A3B4A}
+#erase.armed{background:#C8475B;color:#fff;border-color:#C8475B}
+#leftnote{font-size:14px;color:#A79FBC;margin:4px 0 0}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -23,7 +31,14 @@ a.go{display:block;text-align:center;background:#FF8A5B;color:#1B1530;font-weigh
 <h1>Mind Over Memo has moved</h1>
 <p>It’s now at mindovermemo.github.io. If you saved a file here, open it there with Load file.</p>
 <a class="go" href="https://mindovermemo.github.io/">Open Mind Over Memo</a>
+<section id="left" hidden>
+<p id="leftmsg">Some of your information is still saved at this address.</p>
+<button id="save" type="button" hidden>Save a copy</button>
+<button id="erase" type="button">Erase it from this address</button>
+<p id="leftnote"></p>
+</section>
 </main>
+<script src="erase.js"></script>
 <script>
 if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){if(new URL(r.scope).pathname.indexOf('/mind-over-memo/')===0)r.unregister()})}).catch(function(){});
 if(window.caches)caches.keys().then(function(ks){ks.forEach(function(k){if(k.indexOf('mom-')===0)caches.delete(k)})}).catch(function(){});
